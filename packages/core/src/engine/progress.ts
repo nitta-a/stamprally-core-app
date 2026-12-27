@@ -9,11 +9,17 @@ export interface StampRallyProgress {
   readonly completionPercentage: number;
   readonly nextAvailableSpots: ReadonlyArray<PublicSpotItem>;
 }
-export function calculateProgress(state: StampRallyState, config: RallyConfig): StampRallyProgress {
+
+export function getActiveStampIds(
+  state: Pick<StampRallyState, "records">,
+  config: Pick<RallyConfig, "spots">,
+): Set<string> {
   const ids = new Set(config.spots.map((spot) => spot.id));
-  const acquired = new Set(
-    state.records.map((record) => record.stampId).filter((id) => ids.has(id)),
-  );
+  return new Set(state.records.map(({ stampId }) => stampId).filter((id) => ids.has(id)));
+}
+
+export function calculateProgress(state: StampRallyState, config: RallyConfig): StampRallyProgress {
+  const acquired = getActiveStampIds(state, config);
   const remaining = config.spots.filter(
     (spot) =>
       !acquired.has(spot.id) &&

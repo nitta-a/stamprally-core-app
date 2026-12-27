@@ -1,4 +1,5 @@
 import type { AdminRallyConfig, PublicRallyConfig, UserRallyState } from "../domain/index.js";
+import { getActiveStampIds } from "../engine/progress.js";
 import { reconcileRewardStates, sortOperationsDeterministically } from "../engine/transition.js";
 import { type OfflineOperation, offlineOperationId } from "./offlineQueue.js";
 import { cloneState } from "./storage.js";
@@ -238,16 +239,17 @@ function applyOperation(
       acquiredAt: operation.request.now,
     };
     const records = [...state.records, { ...record }];
-    const rewards =
-      config === undefined
-        ? state.rewards
-        : reconcileRewardStates(
-            config.rewards,
-            state.rewards,
-            records.length,
-            record.acquiredAt,
-            new Set(records.map(({ stampId }) => stampId)),
-          );
+    let rewards = state.rewards;
+    if (config !== undefined) {
+      const acquired = getActiveStampIds({ records }, config);
+      rewards = reconcileRewardStates(
+        config.rewards,
+        state.rewards,
+        acquired.size,
+        record.acquiredAt,
+        acquired,
+      );
+    }
     return {
       state: { ...state, records, rewards, updatedAt: record.acquiredAt },
       prerequisiteFailed: false,

@@ -1,3 +1,4 @@
+import { matchesPasscode } from "../detectors/passcode.js";
 import type { GeoCoordinates } from "../domain/geo.js";
 import { calculateDistanceMeters as calculateGeoDistanceMeters } from "../domain/geo.js";
 import type {
@@ -48,10 +49,7 @@ export function evaluateConditionDetailed(
         ? { ok: true, value: { conditionType: "qr" } }
         : mismatch("qr", "INVALID_PROOF");
     case "passcode":
-      return context.type === "passcode" &&
-        (condition.caseSensitive === false
-          ? context.code.toLocaleLowerCase() === condition.code.toLocaleLowerCase()
-          : context.code === condition.code)
+      return context.type === "passcode" && matchesPasscode(context.code, condition)
         ? { ok: true, value: { conditionType: "passcode" } }
         : mismatch("passcode", "INVALID_PROOF");
     case "nfc":

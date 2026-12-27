@@ -4,6 +4,7 @@ export interface StampStorage {
   load(rallyId: string, userId: string | null): Promise<StampRallyState | null>;
   save(state: StampRallyState): Promise<void>;
   remove(rallyId: string, userId: string | null): Promise<void>;
+  subscribeToChanges?(rallyId: string, userId: string | null, listener: () => void): () => void;
 }
 
 export interface StorageLike {
@@ -197,6 +198,35 @@ export function storageKey(rallyId: string, userId: string | null): string {
   return `stamprally:${rallyId}:${userId ?? "anonymous"}`;
 }
 
+const localWrites = new Map<string, Promise<void>>();
+
+export async function withStorageLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  let started = false;
+  try {
+    const locks = globalThis.navigator?.locks;
+    if (typeof locks?.request === "function")
+      return await locks.request(key, { mode: "exclusive" }, () => {
+        started = true;
+        return operation();
+      });
+  } catch (error) {
+    if (started || !(error instanceof Error) || error.name !== "SecurityError") throw error;
+  }
+
+  const previous = localWrites.get(key) ?? Promise.resolve();
+  const result = previous.then(operation);
+  const tail = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  localWrites.set(key, tail);
+  try {
+    return await result;
+  } finally {
+    if (localWrites.get(key) === tail) localWrites.delete(key);
+  }
+}
+
 export function createAnonymousSessionId(storage?: StorageLike | null): string {
   const key = "stamprally:anonymous-session-id";
   try {
@@ -260,12 +290,31 @@ export class LocalStorageAdapter implements StampStorage {
     this.#onWarning = options.onWarning ?? defaultStorageWarningHandler;
   }
 
+  subscribeToChanges(rallyId: string, userId: string | null, listener: () => void): () => void {
+    if (typeof window === "undefined" || this.#providedStorage === null) return () => {};
+    const key = this.#key(rallyId, userId);
+    const onStorage = (event: StorageEvent) => {
+      if (this.#isFallbackActive || (event.key !== key && event.key !== null)) return;
+      if (
+        event.storageArea !== null &&
+        event.storageArea !== (this.#providedStorage ?? window.localStorage)
+      )
+        return;
+      listener();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }
+
   async load(rallyId: string, userId: string | null): Promise<StampRallyState | null> {
     if (this.#isFallbackActive) return this.#fallbackStorage.load(rallyId, userId);
 
     try {
       const serialized = this.#getStorage("load", rallyId).getItem(this.#key(rallyId, userId));
-      if (serialized === null) return null;
+      if (serialized === null) {
+        if (this.#failureMode === "fallback") await this.#fallbackStorage.remove(rallyId, userId);
+        return null;
+      }
 
       let parsed: unknown;
       try {
@@ -278,7 +327,7 @@ export class LocalStorageAdapter implements StampStorage {
           { cause, rallyId },
         );
       }
-      if (!isStampRallyState(parsed) || parsed.rallyId !== rallyId) {
+      if (!isStampRallyState(parsed) || parsed.rallyId !== rallyId || parsed.userId !== userId) {
         throw new StorageAdapterError(
           "STORAGE_INVALID_DATA",
           "load",
@@ -286,6 +335,7 @@ export class LocalStorageAdapter implements StampStorage {
           { rallyId },
         );
       }
+      if (this.#failureMode === "fallback") await this.#fallbackStorage.save(parsed);
       return cloneState(parsed);
     } catch (cause) {
       return this.#handleFailure(
@@ -309,6 +359,8 @@ export class LocalStorageAdapter implements StampStorage {
         this.#key(state.rallyId, state.userId),
         JSON.stringify(state),
       );
+      if (this.#failureMode === "fallback") await this.#fallbackStorage.save(state);
+      await this.#settleWrite();
     } catch (cause) {
       return this.#handleFailure(
         this.#normalizeError(
@@ -328,6 +380,8 @@ export class LocalStorageAdapter implements StampStorage {
 
     try {
       this.#getStorage("remove", rallyId).removeItem(this.#key(rallyId, userId));
+      if (this.#failureMode === "fallback") await this.#fallbackStorage.remove(rallyId, userId);
+      await this.#settleWrite();
     } catch (cause) {
       return this.#handleFailure(
         this.#normalizeError(
@@ -344,6 +398,16 @@ export class LocalStorageAdapter implements StampStorage {
 
   #key(rallyId: string, userId: string | null): string {
     return `${this.#keyPrefix}${rallyId}:${userId ?? "anonymous"}`;
+  }
+
+  async #settleWrite(): Promise<void> {
+    if (typeof window === "undefined") return;
+    // WebKit can grant the next Web Lock before its storage process delivers the write.
+    try {
+      await window.navigator.storage?.estimate();
+    } catch {
+      // A blocked quota query does not invalidate a successful write.
+    }
   }
 
   #getStorage(operation: StorageOperation, rallyId: string): StorageLike {
@@ -424,6 +488,34 @@ export class IndexedDBAdapter implements StampStorage {
     this.#databaseName = options.databaseName ?? "stamprally";
   }
 
+  #channel(rallyId: string, userId: string | null): BroadcastChannel | undefined {
+    if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return;
+    try {
+      return new BroadcastChannel(
+        `stamprally:idb:${this.#databaseName}:${storageKey(rallyId, userId)}`,
+      );
+    } catch {
+      return;
+    }
+  }
+
+  subscribeToChanges(rallyId: string, userId: string | null, listener: () => void): () => void {
+    const channel = this.#channel(rallyId, userId);
+    channel?.addEventListener("message", listener);
+    return () => channel?.close();
+  }
+
+  #notify(rallyId: string, userId: string | null): void {
+    const channel = this.#channel(rallyId, userId);
+    try {
+      channel?.postMessage(null);
+    } catch {
+      // A notification failure cannot undo the committed transaction.
+    } finally {
+      channel?.close();
+    }
+  }
+
   async load(rallyId: string, userId: string | null): Promise<StampRallyState | null> {
     const database = await this.#openDatabase(rallyId);
     return new Promise((resolve, reject) => {
@@ -438,7 +530,7 @@ export class IndexedDBAdapter implements StampStorage {
             resolve(null);
             return;
           }
-          if (!isStampRallyState(value) || value.rallyId !== rallyId) {
+          if (!isStampRallyState(value) || value.rallyId !== rallyId || value.userId !== userId) {
             reject(
               new StorageAdapterError(
                 "STORAGE_INVALID_DATA",
@@ -482,7 +574,10 @@ export class IndexedDBAdapter implements StampStorage {
         transaction
           .objectStore(INDEXED_DB_STORE_NAME)
           .put(cloneState(state), storageKey(state.rallyId, state.userId));
-        transaction.oncomplete = () => resolve();
+        transaction.oncomplete = () => {
+          resolve();
+          this.#notify(state.rallyId, state.userId);
+        };
         transaction.onerror = () => {
           reject(
             new StorageAdapterError(
@@ -513,7 +608,10 @@ export class IndexedDBAdapter implements StampStorage {
       try {
         const transaction = database.transaction(INDEXED_DB_STORE_NAME, "readwrite");
         transaction.objectStore(INDEXED_DB_STORE_NAME).delete(storageKey(rallyId, userId));
-        transaction.oncomplete = () => resolve();
+        transaction.oncomplete = () => {
+          resolve();
+          this.#notify(rallyId, userId);
+        };
         transaction.onerror = () => {
           reject(
             new StorageAdapterError(

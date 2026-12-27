@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AdminRallyEditor,
   CompletionConditionForm,
+  ConditionEditor,
   JsonConfigIO,
   RallyAvailabilityForm,
   SpotItemForm,
@@ -13,6 +14,18 @@ import {
 afterEach(() => cleanup());
 
 describe("AdminRallyEditor", () => {
+  it("edits passcode comparison settings without changing the code", () => {
+    const onChange = vi.fn();
+    const condition = { type: "passcode", code: "OPEN" } as const;
+    render(<ConditionEditor condition={condition} onChange={onChange} />);
+    fireEvent.click(screen.getByLabelText("Ignore full-width and half-width differences"));
+    expect(onChange).toHaveBeenCalledWith({ ...condition, normalizeWidth: true });
+    fireEvent.click(screen.getByLabelText("Ignore leading and trailing whitespace"));
+    expect(onChange).toHaveBeenCalledWith({ ...condition, trim: true });
+    fireEvent.click(screen.getByLabelText("Case sensitive"));
+    expect(onChange).toHaveBeenCalledWith({ ...condition, caseSensitive: false });
+  });
+
   it("edits rally times and completion defaults through reusable forms", () => {
     const config = {
       id: "r",

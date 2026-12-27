@@ -27,6 +27,78 @@ const config: AdminRallyConfig = {
   ],
 };
 describe("StampRallyServer", () => {
+  it("preserves a concurrent reward claim while verifying a check-in", async () => {
+    const persistence = new InMemoryServerPersistenceAdapter();
+    const first = new StampRallyServer(config, persistence);
+    const user = "alice";
+    const rallyId = config.id;
+    const context = { type: "passcode", code: "OPEN" } as const;
+    await first.checkIn({ rallyId, spotId: "s1", context, idempotencyKey: "s1" }, user);
+    const condition = { type: "custom", validatorName: "verify" } as const;
+    const spot = { id: "s2", name: "Second", orderIndex: 1, conditions: [condition] };
+    const second = new StampRallyServer(
+      { ...config, spots: [...config.spots, spot] },
+      persistence,
+      {
+        customValidators: {
+          verify: async () => {
+            const claim = { rallyId, rewardId: "r1", idempotencyKey: "claim" };
+            return (await first.claimReward(claim, user)).ok;
+          },
+        },
+      },
+    );
+    const visit = {
+      rallyId,
+      spotId: "s2",
+      idempotencyKey: "s2",
+      context: { type: "custom", value: "s2" },
+    } as const;
+    expect((await second.checkIn(visit, user)).ok).toBe(true);
+    const final = await persistence.getUserState(rallyId, user);
+    expect(final?.records).toHaveLength(2);
+    expect(final?.rewards[0]?.status).toBe("CONSUMED");
+  });
+
+  it("retains hidden stamps through check-ins and reevaluates rewards on configuration changes", async () => {
+    const persistence = new InMemoryServerPersistenceAdapter();
+    const spots = ["a", "b", "c"].map((id, orderIndex) => ({
+      id,
+      name: id,
+      orderIndex,
+      conditions: [],
+    }));
+    const rewards = config.rewards.map((reward) => ({
+      ...reward,
+      requiredStampCount: 2,
+      stockLimit: 2,
+      userClaimLimit: 2,
+    }));
+    const all = new StampRallyServer({ ...config, spots, rewards }, persistence);
+    const subset = new StampRallyServer({ ...config, spots: spots.slice(1), rewards }, persistence);
+    const visit = (server: StampRallyServer, spotId: string) =>
+      server.checkIn(
+        {
+          rallyId: config.id,
+          spotId,
+          idempotencyKey: spotId,
+          context: { type: "passcode", code: "visit" },
+        },
+        "user",
+      );
+    await visit(all, "a");
+    const next = await visit(subset, "b");
+    expect(next).toMatchObject({ ok: true, state: { rewards: [{ status: "LOCKED" }] } });
+    expect((await persistence.getUserState(config.id, "user"))?.records).toHaveLength(2);
+    expect((await all.sync(config.id, "user")).rewards[0]?.status).toBe("AVAILABLE");
+    const request = { rallyId: config.id, rewardId: "r1", idempotencyKey: "subset" };
+    expect((await subset.claimReward(request, "user")).ok).toBe(false);
+    expect((await all.claimReward({ ...request, idempotencyKey: "all" }, "user")).ok).toBe(true);
+    const repeat = { ...request, idempotencyKey: "repeat" };
+    expect((await subset.claimReward(repeat, "user")).ok).toBe(false);
+    expect(await persistence.getUserClaimCount(config.id, "user", "r1")).toBe(1);
+  });
+
   it("checks availability using server time, not the request time", async () => {
     const timed: AdminRallyConfig = {
       ...config,

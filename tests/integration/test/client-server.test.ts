@@ -41,6 +41,48 @@ async function postJson(
 }
 
 describe("client ↔ HTTP ↔ server ↔ persistence", () => {
+  it("preserves server records across a reduced client configuration and a later reload", async () => {
+    const { publicConfig, network } = createTestBackend();
+    const first = createTestDevice({ publicConfig, network });
+    const { anonymousSessionId, storage } = first;
+    expect((await first.client.checkIn("tower", SECRETS.towerPasscode)).ok).toBe(true);
+    const spots = publicConfig.spots.filter(({ id }) => id !== "tower");
+    const shared = { network, anonymousSessionId, storage };
+    const reduced = createTestDevice({ ...shared, publicConfig: { ...publicConfig, spots } });
+    const visit = await reduced.client.checkIn("gate", SECRETS.gatePasscode);
+    if (!visit.ok) throw new Error(visit.error.code);
+    expect(stampIds(visit.value.state)).toEqual(["gate"]);
+    expect(rewardStatus(visit.value.state, "goodie")).toBe("LOCKED");
+    await reduced.client.sync();
+    expect(stampIds(reduced.client.getState())).toEqual(["gate"]);
+    const restored = await createTestDevice({ ...shared, publicConfig }).client.init();
+    expect(stampIds(restored)).toEqual(["tower", "gate"]);
+    expect(rewardStatus(restored, "goodie")).toBe("AVAILABLE");
+  });
+
+  it("applies passcode options on the server and keeps them out of public settings", async () => {
+    const condition = {
+      type: "passcode" as const,
+      code: " ゲート-A ",
+      caseSensitive: false,
+      normalizeWidth: true,
+      trim: true,
+    };
+    const config = {
+      ...createAdminConfig(),
+      spots: [{ id: "gate", orderIndex: 0, name: "Gate", conditions: [condition] }],
+      rewards: [],
+    };
+    const { publicConfig, network, persistence } = createTestBackend({ config });
+    expect(publicConfig.spots[0]?.conditions).toEqual([{ type: "passcode" }]);
+    const { client, anonymousSessionId } = createTestDevice({ publicConfig, network });
+    expect((await client.checkIn("gate", "ｹﾞｰﾄ-Ｂ")).ok).toBe(false);
+    expect((await client.checkIn("gate", "　ｹﾞｰﾄ-ａ\t")).ok).toBe(true);
+    const state = await persistence.getUserState(RALLY_ID, anonymousSessionId);
+    expect(stampIds(state)).toEqual(["gate"]);
+    expect(state?.records[0]).not.toHaveProperty("metadata");
+  });
+
   it("accepts a check-in when server time is open despite a slow client clock", async () => {
     const config = { ...createAdminConfig(), availability: { startsAt: "2026-01-02T00:00:00Z" } };
     const { publicConfig, persistence, network } = createTestBackend({

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { StampRallyClient } from "@stamprally/core";
+import { LocalStorageAdapter, type StampRallyClient } from "@stamprally/core";
 import { MuiRallyViewer } from "@stamprally/mui";
 import { useStampRally } from "@stamprally/react";
 import { RallyViewer } from "@stamprally/ui";
@@ -362,6 +362,51 @@ describe("RallyViewer with a real client and server", () => {
 });
 
 describe("useStampRally with a real client and server", () => {
+  it("refreshes stored progress for the subscribed user and stops after unmount", async () => {
+    const { publicConfig, network } = createTestBackend();
+    const keyPrefix = `test-${crypto.randomUUID()}:`;
+    const storage = new LocalStorageAdapter({
+      storage: window.sessionStorage,
+      keyPrefix,
+      failureMode: "throw",
+    });
+    const { client, anonymousSessionId } = createTestDevice({ publicConfig, network, storage });
+    const other = createTestDevice({ publicConfig, network, storage, anonymousSessionId });
+    const { result, unmount } = renderHook(() => useStampRally(client));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    await other.client.checkIn("gate", SECRETS.gatePasscode);
+    const key = `${keyPrefix}${RALLY_ID}:${anonymousSessionId}`;
+    const notify = (storageKey: string | null) =>
+      window.dispatchEvent(new StorageEvent("storage", { key: storageKey }));
+    const load = vi.spyOn(storage, "load");
+    notify(`${key}-other`);
+    await act(async () => {
+      notify(key);
+    });
+    await waitFor(() => expect(stampIds(result.current.state)).toEqual(["gate"]));
+    expect(load).toHaveBeenCalledOnce();
+    await storage.remove(RALLY_ID, anonymousSessionId);
+    await act(async () => {
+      notify(null);
+    });
+    await waitFor(() => expect(stampIds(result.current.state)).toEqual([]));
+    await act(() => result.current.switchUser("bob"));
+    load.mockClear();
+    notify(key);
+    await act(async () => {
+      notify(`${keyPrefix}${RALLY_ID}:bob`);
+    });
+    await waitFor(() => expect(load).toHaveBeenCalledOnce());
+    unmount();
+    notify(null);
+    await client.sync({});
+    expect(load).toHaveBeenCalledTimes(2);
+    const saved = await client.init();
+    await storage.save({ ...saved, records: [{ stampId: "gate", acquiredAt: saved.updatedAt }] });
+    const remounted = renderHook(() => useStampRally(client));
+    await waitFor(() => expect(stampIds(remounted.result.current.state)).toEqual(["gate"]));
+  });
+
   it("exposes server results, offline queue state, and sync through the hook", async () => {
     const { publicConfig, persistence, network } = createTestBackend();
     const { client, anonymousSessionId } = createTestDevice({ publicConfig, network });

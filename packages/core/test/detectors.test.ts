@@ -11,6 +11,13 @@ import {
 } from "../src/index.js";
 
 describe("passcode detector", () => {
+  it("can disable either normalization without changing other detector defaults", () => {
+    expect(verifyPasscode("ｏpen", { code: "Open", trim: false }).success).toBe(true);
+    expect(verifyPasscode(" open ", { code: "Open", trim: false }).success).toBe(false);
+    expect(verifyPasscode(" open ", { code: "Open", normalizeWidth: false }).success).toBe(true);
+    expect(verifyPasscode("ｏpen", { code: "Open", normalizeWidth: false }).success).toBe(false);
+  });
+
   it("normalizes Unicode and whitespace while respecting case sensitivity", () => {
     expect(normalizePasscode("  ｏｐｅｎ  ")).toBe("OPEN");
     expect(normalizePasscode("  Open  ", true)).toBe("Open");

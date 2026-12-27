@@ -76,9 +76,16 @@ export interface RallyAvailability {
   readonly timezone?: string;
 }
 
+export interface PasscodeCondition {
+  readonly code: string;
+  readonly caseSensitive?: boolean;
+  readonly normalizeWidth?: boolean;
+  readonly trim?: boolean;
+}
+
 export type CheckInCondition =
   | { readonly type: "qr"; readonly secretToken: string; readonly qrEntryUrl?: string }
-  | { readonly type: "passcode"; readonly code: string; readonly caseSensitive?: boolean }
+  | ({ readonly type: "passcode" } & PasscodeCondition)
   | {
       readonly type: "gps";
       readonly latitude: number;
@@ -338,7 +345,9 @@ export function isPublicConfig(value: unknown): value is PublicRallyConfig {
           )
             return false;
           const type = value.type;
-          if (type === "qr" || type === "passcode" || type === "nfc") return true;
+          if (type === "passcode")
+            return !("caseSensitive" in value || "normalizeWidth" in value || "trim" in value);
+          if (type === "qr" || type === "nfc") return true;
           if (type === "custom") return typeof value.validatorName === "string";
           return (
             type === "gps" &&

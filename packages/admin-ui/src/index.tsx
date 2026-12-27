@@ -602,10 +602,26 @@ export function ConditionEditor<TLocale extends string = SupportedLocale>({
           <label>
             <input
               type="checkbox"
-              checked={condition.caseSensitive ?? false}
+              checked={condition.caseSensitive ?? true}
               onChange={(event) => onChange({ ...condition, caseSensitive: event.target.checked })}
             />
             {field("caseSensitive", "Case sensitive")}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={condition.normalizeWidth ?? false}
+              onChange={(event) => onChange({ ...condition, normalizeWidth: event.target.checked })}
+            />
+            {field("normalizeWidth", "Ignore full-width and half-width differences")}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={condition.trim ?? false}
+              onChange={(event) => onChange({ ...condition, trim: event.target.checked })}
+            />
+            {field("trim", "Ignore leading and trailing whitespace")}
           </label>
         </>
       )}

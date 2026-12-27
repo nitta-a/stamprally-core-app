@@ -27,6 +27,27 @@ const validAdmin = {
 } as const;
 
 describe("configuration parsing", () => {
+  it.each(["normalizeWidth", "trim"])("accepts a boolean %s only on private passcodes", (key) => {
+    const config = (value: unknown) => ({
+      ...validAdmin,
+      spots: [
+        {
+          ...validAdmin.spots[0],
+          conditions: [{ type: "passcode", code: "OPEN", [key]: value }],
+        },
+      ],
+    });
+    expect(safeParseAdminConfig(config("yes")).success).toBe(false);
+    const admin = parseAdminConfig(config(true));
+    const publicConfig = toPublicConfig(admin);
+    expect(publicConfig.spots[0]?.conditions).toEqual([{ type: "passcode" }]);
+    const invalid = safeParsePublicConfig({
+      ...publicConfig,
+      spots: [{ ...publicConfig.spots[0], conditions: [{ type: "passcode", [key]: true }] }],
+    });
+    expect(invalid.success).toBe(false);
+  });
+
   it("validates availability timezones, hours, and rally date ranges", () => {
     const result = safeParseAdminConfig({
       ...validAdmin,

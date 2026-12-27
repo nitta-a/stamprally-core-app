@@ -591,12 +591,16 @@ export class OfflineQueue {
 
   /** Selects a rally/user queue scope and loads its pending operations. */
   async setScope(rallyId: string, userId: string | null): Promise<void> {
+    if (this.#rallyId === rallyId && this.#userId === userId && this.#loaded) {
+      if (this.#synchronizeInstances && this.#queueCapability !== "memory")
+        await this.#reloadFromStorage(true);
+      return;
+    }
     if (this.#configuredKey !== undefined) {
       this.#rallyId = rallyId;
       this.#userId = userId;
       return this.initialize();
     }
-    if (this.#rallyId === rallyId && this.#userId === userId && this.#loaded) return;
     this.#rallyId = rallyId;
     this.#userId = userId;
     this.#operations = [];
@@ -1064,16 +1068,21 @@ export class OfflineQueue {
     });
   }
 
-  async #reloadFromStorage(): Promise<void> {
+  async #reloadFromStorage(required = false): Promise<void> {
     if (this.#state === "syncing") return;
     try {
       const key = this.#storageKey();
-      this.#operations = (await this.#storage.load(key)).map(normalizeOperation);
-      this.#rejectedHistory =
-        (await this.#storage.loadRejectedHistory?.(key))?.map(normalizeRejectedHistory) ??
-        this.#rejectedHistory;
+      const previous = this.#operations;
+      const [operations, history] = await Promise.all([
+        this.#storage.load(key),
+        this.#storage.loadRejectedHistory?.(key),
+      ]);
+      if (key !== this.#storageKey() || (!required && this.#operations !== previous)) return;
+      this.#operations = operations.map(normalizeOperation);
+      this.#rejectedHistory = history?.map(normalizeRejectedHistory) ?? this.#rejectedHistory;
       this.#loaded = true;
-    } catch {
+    } catch (error) {
+      if (required) throw error;
       // A transient storage failure must not destroy the in-memory queue.
     }
   }

@@ -25,6 +25,50 @@ function ticketNumber(state: UserRallyState | null | undefined, rewardId: string
 }
 
 describe("offline queue → reconnect → server replay", () => {
+  it("does not revive a rejected optimistic stamp when its spot returns", async () => {
+    const { publicConfig, network } = createTestBackend();
+    const first = createTestDevice({ publicConfig, network });
+    const { anonymousSessionId, storage, queueStorage } = first;
+    network.setOffline(true);
+    const proof = { type: "passcode", code: "TYPO" };
+    expect((await first.client.checkIn("tower", proof)).ok).toBe(true);
+    const options = { network, anonymousSessionId, storage, queueStorage };
+    const spots = publicConfig.spots.filter(({ id }) => id !== "tower");
+    const hidden = createTestDevice({ ...options, publicConfig: { ...publicConfig, spots } });
+    network.setOffline(false);
+    await hidden.client.sync();
+    expect(hidden.client.rejectedHistory).toHaveLength(1);
+    const restored = createTestDevice({ ...options, publicConfig });
+    expect(stampIds(await restored.client.init())).toEqual([]);
+  });
+
+  it("keeps both tabs' pending check-ins when either tab reconnects", async () => {
+    const { publicConfig, persistence, network } = createTestBackend();
+    const first = createTestDevice({ publicConfig, network });
+    const { anonymousSessionId, storage, queueStorage } = first;
+    const second = createTestDevice({
+      publicConfig,
+      network,
+      anonymousSessionId,
+      storage,
+      queueStorage,
+    });
+    await Promise.all([first.client.init(), second.client.init()]);
+    network.setOffline(true);
+    expect((await first.client.checkIn("gate", SECRETS.gatePasscode)).ok).toBe(true);
+    expect((await second.client.checkIn("museum", SECRETS.museumToken)).ok).toBe(true);
+    expect(second.client.pendingCount).toBe(2);
+    network.setOffline(false);
+    await first.client.sync();
+    expect(stampIds(await persistence.getUserState(RALLY_ID, anonymousSessionId))).toEqual([
+      "gate",
+      "museum",
+    ]);
+    await second.client.sync();
+    expect(second.client.pendingCount).toBe(0);
+    expect(persistence.getAuditLogs()).toHaveLength(2);
+  });
+
   it("rolls back an offline check-in if the rally has ended by server replay", async () => {
     const config = {
       ...createAdminConfig(),

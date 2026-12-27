@@ -11,7 +11,7 @@ export { getOrderedSpots } from "./order.js";
 export type { ExperienceIssue, ExperiencePreflightOptions, RallySimulation } from "./preflight.js";
 export { analyzeRallyExperience, simulateRallyProgression } from "./preflight.js";
 export type { StampRallyProgress } from "./progress.js";
-export { calculateProgress } from "./progress.js";
+export { calculateProgress, getActiveStampIds } from "./progress.js";
 export type { RewardProgress } from "./rewardProgress.js";
 export { calculateRewardProgress } from "./rewardProgress.js";
 export type { ClaimTicketOptions } from "./rewards.js";

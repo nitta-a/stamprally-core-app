@@ -22,7 +22,7 @@ const client = new StampRallyClient(config, { storage: new InMemoryStorage() });
 await client.init();
 ```
 
-Use `client.checkIn(spotId, proof)` and `client.claimReward(rewardId)` for participant actions. Connect a `syncAdapter` for server verification; the local client does not verify secret passcodes or enforce authoritative inventory.
+Use `client.checkIn(spotId, proof)` and `client.claimReward(rewardId)` for participant actions. Connect a `syncAdapter` for server verification and inventory management.
 
 ## Configuration and progress
 
@@ -30,6 +30,13 @@ Use `client.checkIn(spotId, proof)` and `client.claimReward(rewardId)` for parti
 - Validate external JSON with `safeParseAdminConfig` / `safeParsePublicConfig`; errors include field paths.
 - Configure prerequisites, completion conditions, availability, and reward requirements. Use `getNextSpotSuggestions` for navigation suggestions and `analyzeRallyExperience` for preflight checks.
 - Use `InMemoryStorage`, `LocalStorageAdapter`, or `IndexedDBAdapter` for progress storage.
+- Admin passcode conditions accept `normalizeWidth: true` for full-width and half-width variants and `trim: true` for surrounding whitespace. Both default to `false`. Set `caseSensitive: false` separately to ignore case.
+
+## Shared progress
+
+Clients reload progress before each check-in. On browsers with Web Locks, tabs sharing the same origin, storage, rally and participant serialize updates. Without Web Locks, serialization is limited to the current JavaScript context. Subscribe with `client.subscribe(listener)` to refresh the UI on changes from another tab. Local storage uses storage events and IndexedDB uses BroadcastChannel.
+
+Removing a spot from the configuration hides its record and excludes it from progress and reward requirements. Restoring the same spot ID makes the record visible again. Calling `client.reset()` also clears hidden records.
 
 ## Offline and cloud sync
 

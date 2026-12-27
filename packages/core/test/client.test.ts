@@ -39,6 +39,42 @@ const config = toPublicConfig({
 } satisfies AdminRallyConfig);
 
 describe("StampRallyClient", () => {
+  it.each(["qr", "passcode", "nfc"] as const)("warns without logging %s input", async (type) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const spot = { id: "entry", orderIndex: 0, name: "Entry", conditions: [{ type }] };
+      const client = new StampRallyClient({ ...config, spots: [spot] });
+      expect((await client.checkIn("entry", "")).ok).toBe(false);
+      expect(warn).not.toHaveBeenCalled();
+      expect((await client.checkIn("entry", "private-input")).ok).toBe(true);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("syncAdapter.checkIn"));
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("private-input");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("warns only when the remote check-in is skipped", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const client = new StampRallyClient(config, {
+        syncAdapter: {
+          checkIn: async ({ spotId }) => ({
+            ok: false,
+            error: { code: "INVALID_PROOF", spotId, message: "Rejected." },
+          }),
+        },
+      });
+      expect((await client.checkIn("passcode", "input")).ok).toBe(false);
+      expect(warn).not.toHaveBeenCalled();
+      await client.checkIn("passcode", "input", { sync: false });
+      expect(warn).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("rejects check-ins outside rally and spot hours", async () => {
     const timed = { ...config, availability: { startsAt: "2026-01-02T00:00:00Z" } };
     const client = new StampRallyClient(timed, { storage: new InMemoryStorage(), userId: "user" });

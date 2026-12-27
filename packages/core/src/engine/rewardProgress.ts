@@ -3,6 +3,7 @@ import type {
   RewardUnlockCondition,
   StampRallyState,
 } from "../domain/models.js";
+import { getActiveStampIds } from "./progress.js";
 
 export interface RewardProgress {
   readonly rewardId: string;
@@ -56,10 +57,7 @@ export function calculateRewardProgress(
   const reward = config.rewards.find(({ id }) => id === rewardId);
   if (reward === undefined) return undefined;
   const spotIds = config.spots.map(({ id }) => id);
-  const validIds = new Set(spotIds);
-  const acquired = new Set(
-    state.records.map(({ stampId }) => stampId).filter((id) => validIds.has(id)),
-  );
+  const acquired = getActiveStampIds(state, config);
   const alternatives = combineRequirements(reward.conditions ?? []);
   const missingCountFor = (item: Requirement): number => {
     const missingExplicit = [...item.stampIds].filter((id) => !acquired.has(id)).length;

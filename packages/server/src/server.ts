@@ -1,10 +1,12 @@
 import {
   type AdminRallyConfig,
   type CheckInCondition,
+  calculateRewardProgress,
   consumeReward,
   evaluateConditionDetailed,
   evaluateRallyAvailability,
   evaluateSpotAvailability,
+  getActiveStampIds,
   reconcileRewardStates,
   sortOperationsDeterministically,
   type UserRallyState,
@@ -100,6 +102,18 @@ function initialState(config: AdminRallyConfig, userId: string, timestamp: strin
     updatedAt: timestamp,
   };
 }
+
+function activeRewards(config: AdminRallyConfig, state: UserRallyState) {
+  const acquired = getActiveStampIds(state, config);
+  return reconcileRewardStates(
+    config.rewards,
+    state.rewards,
+    acquired.size,
+    state.updatedAt,
+    acquired,
+  );
+}
+
 interface InventoryPlan {
   readonly primaryKey: string;
   readonly primaryInitial: number | null;
@@ -450,6 +464,11 @@ export class StampRallyServer {
       return { ok: false, code: "CONFLICT", message: "The user state is being updated." };
     const timestamp = now(this.#options);
     try {
+      const checked = await this.#persistence.getIdempotentResult<CheckInResponse>(
+        request.rallyId,
+        key,
+      );
+      if (checked !== null) return checked;
       const current =
         (await this.#persistence.getUserState(request.rallyId, userId)) ??
         initialState(this.#config, userId, timestamp);
@@ -525,7 +544,7 @@ export class StampRallyServer {
           rejected("STAMP_ALREADY_ACQUIRED", "Spot was already claimed."),
           responseHolder,
         );
-      const acquired = new Set(current.records.map((record) => record.stampId));
+      const acquired = getActiveStampIds(current, this.#config);
       if (spot.prerequisites?.some((id) => !acquired.has(id)))
         return await this.#rememberCheckInTransaction(
           directRequest,
@@ -562,21 +581,7 @@ export class StampRallyServer {
             responseHolder,
           );
       }
-      const records = [...current.records, { stampId: request.spotId, acquiredAt: timestamp }];
-      const acquiredStampIds = new Set(records.map(({ stampId }) => stampId));
-      const next: UserRallyState = {
-        ...current,
-        records,
-        rewards: reconcileRewardStates(
-          this.#config.rewards,
-          current.rewards,
-          records.length,
-          timestamp,
-          acquiredStampIds,
-        ),
-        updatedAt: timestamp,
-      };
-      responseHolder.value = { ok: true, state: next };
+      const record = { stampId: request.spotId, acquiredAt: timestamp };
       const transaction = await this.#persistence.executeCheckInTransaction(
         {
           rallyId: request.rallyId,
@@ -590,11 +595,21 @@ export class StampRallyServer {
             : { idempotencyTtlMs: this.#options.idempotencyTtlMs }),
           initialUserState: current,
         },
-        () => ({
-          nextUserState: next,
-          auditLog: makeAudit("SUCCESS"),
-          result: responseHolder.value,
-        }),
+        ({ userState }) => {
+          // A claim can finish while a check-in is being verified.
+          const ids = getActiveStampIds(userState, this.#config);
+          if (ids.has(request.spotId) || spot.prerequisites?.some((id) => !ids.has(id)))
+            throw new Error("Progress changed during check-in.");
+          const records = [...userState.records, record];
+          const updated = { ...userState, records, updatedAt: timestamp };
+          const next = { ...updated, rewards: activeRewards(this.#config, updated) };
+          responseHolder.value = { ok: true, state: next };
+          return {
+            nextUserState: next,
+            auditLog: makeAudit("SUCCESS"),
+            result: responseHolder.value,
+          };
+        },
       );
       if (transaction.success && responseHolder.value !== null) return responseHolder.value;
       return {
@@ -690,13 +705,15 @@ export class StampRallyServer {
           initialUserState: initialState(this.#config, userId, timestamp),
         },
         ({ stock, secondaryStock, claimCount, userState }) => {
-          const storedReward = userState.rewards.find((item) => item.rewardId === reward.id) ?? {
+          const rewards = activeRewards(this.#config, userState);
+          const storedReward = rewards.find((item) => item.rewardId === reward.id) ?? {
             rewardId: reward.id,
             status: "LOCKED" as const,
           };
           const currentReward =
             reward.redemptionMethod === "server_claim" &&
             storedReward.status === "CONSUMED" &&
+            calculateRewardProgress(reward.id, userState, this.#config)?.isUnlocked &&
             (reward.userClaimLimit === undefined || claimCount < reward.userClaimLimit)
               ? { ...storedReward, status: "AVAILABLE" as const }
               : storedReward;
@@ -771,9 +788,9 @@ export class StampRallyServer {
               error: local.error.code,
             };
           }
-          const nextRewards = userState.rewards.some((item) => item.rewardId === reward.id)
-            ? userState.rewards.map((item) => (item.rewardId === reward.id ? local.value : item))
-            : [...userState.rewards, local.value];
+          const nextRewards = rewards.map((item) =>
+            item.rewardId === reward.id ? local.value : item,
+          );
           const consumed = local.value.claimTicketNumber !== undefined;
           const nextStock = consumed && stock !== null ? Math.max(0, stock - 1) : stock;
           const nextSecondaryStock =
@@ -862,7 +879,7 @@ export class StampRallyServer {
     const state =
       (await this.#persistence.getUserState(rallyId, userId)) ??
       initialState(this.#config, userId, now(this.#options));
-    return this.#attachInventory(state);
+    return this.#attachInventory({ ...state, rewards: activeRewards(this.#config, state) });
   }
   async syncProgress(
     request: SyncProgressRequest,

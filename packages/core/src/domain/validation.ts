@@ -298,12 +298,13 @@ function condition(
   }
   if (type === "passcode") {
     if (isPublic) {
-      for (const key of ["code", "caseSensitive"])
+      for (const key of ["code", "caseSensitive", "normalizeWidth", "trim"])
         if (hasOwn(value, key))
           add(errors, `${path}.${key}`, "Private field is not allowed.", "private_field");
     } else {
       requiredString(value, "code", path, errors);
-      optionalBoolean(value, "caseSensitive", path, errors);
+      for (const key of ["caseSensitive", "normalizeWidth", "trim"])
+        optionalBoolean(value, key, path, errors);
     }
     return;
   }

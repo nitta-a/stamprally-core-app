@@ -35,6 +35,7 @@ import {
   InMemoryStorage,
   type StampStorage,
   storageKey,
+  withStorageLock,
 } from "./storage.js";
 import {
   type AccountAuthProvider,
@@ -275,12 +276,16 @@ export class StampRallyClient {
   #userId: string | null;
   readonly #anonymousSessionId: string;
   #state: UserRallyState | null = null;
+  #unsubscribeStorage: (() => void) | undefined;
+  readonly #spotIds: ReadonlySet<string>;
+  #inactiveRecords: ReadonlyArray<StampRecord> = [];
   #initialization: Promise<UserRallyState> | null = null;
   #queue: Promise<unknown> = Promise.resolve();
   #syncRevision = 0;
   #syncMetrics: { processed: number; failed: number } | null = null;
   constructor(config: PublicRallyConfig, storageOrOptions: StorageOrOptions = {}) {
     this.#config = config;
+    this.#spotIds = new Set(config.spots.map(({ id }) => id));
     this.#options = isStorage(storageOrOptions) ? { storage: storageOrOptions } : storageOrOptions;
     this.#storage = this.#options.storage ?? new InMemoryStorage();
     this.#anonymousSessionId = this.#options.anonymousSessionId ?? createAnonymousSessionId();
@@ -353,7 +358,11 @@ export class StampRallyClient {
   }
   subscribe(listener: ClientListener): () => void {
     this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    if (this.#listeners.size === 1) this.#watchStorage(true);
+    return () => {
+      this.#listeners.delete(listener);
+      if (this.#listeners.size === 0) this.#watchStorage();
+    };
   }
   subscribeEvents(listener: ClientEventListener): () => void {
     this.#eventListeners.add(listener);
@@ -364,9 +373,7 @@ export class StampRallyClient {
     return () => this.#syncEventListeners.delete(listener);
   }
   subscribeSyncState(listener: () => void): () => void {
-    const wrapped: ClientListener = () => listener();
-    this.#listeners.add(wrapped);
-    return () => this.#listeners.delete(wrapped);
+    return this.subscribe(() => listener());
   }
   init(): Promise<UserRallyState> {
     return this.initialize();
@@ -374,15 +381,8 @@ export class StampRallyClient {
   initialize(): Promise<UserRallyState> {
     if (this.#state !== null) return Promise.resolve(this.#state);
     if (this.#initialization === null) {
-      this.#initialization = (async () => {
-        await this.#offlineQueue?.setScope(this.#config.id, this.#userId);
-        return this.#storage.load(this.#config.id, this.#userId);
-      })()
-        .then((state) => {
-          const next =
-            state === null
-              ? emptyState(this.#config, this.#userId, this.#now())
-              : this.#reconcile(state);
+      this.#initialization = this.#readState()
+        .then((next) => {
           this.#state = next;
           this.#emit(next);
           return next;
@@ -399,6 +399,7 @@ export class StampRallyClient {
       const nextUserId = newUserId ?? this.#anonymousSessionId;
       if (this.#userId === nextUserId && this.#state !== null) return this.#state;
       this.#userId = nextUserId;
+      this.#watchStorage();
       this.#state = null;
       this.#initialization = null;
       await this.#offlineQueue?.switchUser(nextUserId);
@@ -407,7 +408,7 @@ export class StampRallyClient {
   }
   linkAccount(authProviderToken: string, provider: AccountAuthProvider): Promise<UserRallyState> {
     return this.#enqueue(async () => {
-      const anonymousState = await this.initialize();
+      const anonymousState = await this.#latest();
       if (this.#userId !== this.#anonymousSessionId)
         throw new Error("Only an anonymous session can be linked to an account.");
       const adapter = this.#options.cloudSyncAdapter;
@@ -433,8 +434,8 @@ export class StampRallyClient {
       );
       await this.#offlineQueue?.migrateUser(response.userId);
       this.#userId = response.userId;
-      const next = this.#reconcile(merged);
-      await this.#storage.save(next);
+      this.#watchStorage();
+      const next = await this.#saveReconciled(merged);
       this.#state = next;
       this.#initialization = Promise.resolve(next);
       this.#emit(next);
@@ -443,7 +444,7 @@ export class StampRallyClient {
   }
   exportCloudSnapshot(): Promise<string> {
     return this.#enqueue(async () => {
-      const state = await this.initialize();
+      const state = await this.#latest();
       const userId = this.#authenticatedUserId();
       const adapter = this.#options.cloudSyncAdapter;
       if (adapter === undefined) throw new Error("No cloud sync adapter is configured.");
@@ -457,7 +458,7 @@ export class StampRallyClient {
   }
   importCloudSnapshot(snapshot: string): Promise<UserRallyState> {
     return this.#enqueue(async () => {
-      await this.initialize();
+      await this.#latest();
       const userId = this.#authenticatedUserId();
       const adapter = this.#options.cloudSyncAdapter;
       if (adapter === undefined) throw new Error("No cloud sync adapter is configured.");
@@ -469,8 +470,7 @@ export class StampRallyClient {
       const imported = await adapter.importCloudSnapshot(request);
       if (imported.rallyId !== this.#config.id || imported.userId !== userId)
         throw new Error("Imported snapshot belongs to another rally or user.");
-      const next = this.#reconcile(imported);
-      await this.#storage.save(next);
+      const next = await this.#saveReconciled(imported);
       this.#state = next;
       this.#initialization = Promise.resolve(next);
       this.#emit(next);
@@ -487,7 +487,7 @@ export class StampRallyClient {
       if (userId === this.#userId) {
         await this.#initializeFresh();
       }
-    });
+    }, userId);
   }
   checkIn(
     spotId: string,
@@ -495,7 +495,7 @@ export class StampRallyClient {
     options: CheckInOptions = {},
   ): Promise<CheckInResult> {
     return this.#enqueue(async () => {
-      const current = await this.initialize();
+      const current = await this.#latest();
       const spot = this.#config.spots.find((item) => item.id === spotId);
       if (spot === undefined)
         return this.#fail({ code: "SPOT_NOT_FOUND", spotId, message: "Spot was not found." });
@@ -568,6 +568,10 @@ export class StampRallyClient {
                   : "Custom validation failed.",
             };
           } else if (matches(condition, proofData)) {
+            if (condition.type !== "gps" && (remote === undefined || options.sync === false))
+              console.warn(
+                `[@stamprally/core] No verifier was used for this ${condition.type} check-in. Configure syncAdapter.checkIn for verification.`,
+              );
             matched = true;
             break;
           }
@@ -606,12 +610,12 @@ export class StampRallyClient {
             updatedAt: now,
           });
           await this.#offlineQueue.enqueueCheckIn(request, next);
-          await this.#storage.save(next);
+          await this.#save(next);
           return this.#commitCheckIn({ ok: true, value: { state: next, record } });
         }
         if (!result.ok) return this.#fail(result.error);
-        await this.#storage.save(result.value.state);
-        return this.#commitCheckIn(result);
+        const state = await this.#saveReconciled(result.value.state);
+        return this.#commitCheckIn({ ok: true, value: { ...result.value, state } });
       }
       const record = { stampId: spotId, acquiredAt: now };
       const next = this.#reconcile({
@@ -619,13 +623,13 @@ export class StampRallyClient {
         records: [...current.records, record],
         updatedAt: now,
       });
-      await this.#storage.save(next);
+      await this.#save(next);
       return this.#commitCheckIn({ ok: true, value: { state: next, record } });
     });
   }
   claimReward(rewardId: string, options: ClaimOptions = {}): Promise<ClaimResult> {
     return this.#enqueue(async () => {
-      const current = await this.initialize();
+      const current = await this.#latest();
       const configured = this.#config.rewards.find((item) => item.id === rewardId);
       if (configured === undefined)
         return this.#fail({ code: "REWARD_NOT_FOUND", rewardId, message: "Reward was not found." });
@@ -663,15 +667,15 @@ export class StampRallyClient {
           if (this.#offlineQueue === undefined) throw error;
           const next = applyOptimisticRewardClaim(current, rewardId, local.value, now);
           await this.#offlineQueue.enqueueClaimReward(request, next);
-          await this.#storage.save(next);
+          await this.#save(next);
           return this.#commitClaim({ ok: true, value: { state: next, reward: local.value } });
         }
         if (!result.ok) return this.#fail(result.error);
-        await this.#storage.save(result.value.state);
-        return this.#commitClaim(result);
+        const saved = await this.#saveReconciled(result.value.state);
+        return this.#commitClaim({ ok: true, value: { ...result.value, state: saved } });
       }
       const next = applyOptimisticRewardClaim(current, rewardId, local.value, now);
-      await this.#storage.save(next);
+      await this.#save(next);
       return this.#commitClaim({ ok: true, value: { state: next, reward: local.value } });
     });
   }
@@ -680,7 +684,8 @@ export class StampRallyClient {
       this.#emitSyncEvent({ type: "SYNC_STARTED" });
       this.#syncMetrics = { processed: 0, failed: 0 };
       try {
-        const current = await this.initialize();
+        const current = await this.#latest();
+        this.#state = current;
         const queuedOperations = this.#offlineQueue?.operations ?? [];
         const hasPerOperationAdapters =
           adapter?.checkIn !== undefined || adapter?.claimReward !== undefined;
@@ -724,8 +729,7 @@ export class StampRallyClient {
           this.#offlineQueue?.operations ?? [],
           this.#config,
         );
-        const next = this.#reconcile(resolved);
-        await this.#storage.save(next);
+        const next = await this.#saveReconciled(resolved);
         this.#state = next;
         this.#emit(next);
         this.#emitEvent({ type: "sync", state: next });
@@ -756,23 +760,89 @@ export class StampRallyClient {
     return this.#enqueue(async () => {
       if (state.rallyId !== this.#config.id || state.userId !== this.#userId)
         throw new Error("State belongs to another rally or user.");
-      const next = this.#reconcile(state);
-      await this.#storage.save(next);
+      await this.#latest();
+      const next = await this.#saveReconciled(state);
       this.#state = next;
       this.#initialization = Promise.resolve(next);
       this.#emit(next);
       return next;
     });
   }
-  #enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.#queue.then(operation, operation);
+  #enqueue<T>(operation: () => Promise<T>, userId?: string | null): Promise<T> {
+    const run = () => {
+      const key = storageKey(this.#config.id, userId === undefined ? this.#userId : userId);
+      return withStorageLock(key, operation);
+    };
+    const next = this.#queue.then(run);
     this.#queue = next.then(
       () => undefined,
       () => undefined,
     );
     return next;
   }
+  #watchStorage(refreshOnSubscribe = false): void {
+    this.#unsubscribeStorage?.();
+    this.#unsubscribeStorage = undefined;
+    if (this.#listeners.size === 0 || !this.#storage.subscribeToChanges) return;
+    const userId = this.#userId;
+    const refresh = () => {
+      void this.#enqueue(async () => {
+        if (this.#userId !== userId || this.#listeners.size === 0 || this.#state === null) return;
+        const next = await this.#readState();
+        this.#state = next;
+        this.#emit(next);
+      }).catch(() => {
+        this.#emitEvent({
+          type: "error",
+          error: { code: "SYNC_FAILED", message: "Failed to refresh stored progress." },
+        });
+      });
+    };
+    this.#unsubscribeStorage = this.#storage.subscribeToChanges(this.#config.id, userId, refresh);
+    if (refreshOnSubscribe && this.#state !== null) refresh();
+  }
+  async #readState(): Promise<UserRallyState> {
+    await this.#offlineQueue?.setScope(this.#config.id, this.#userId);
+    const state = await this.#storage.load(this.#config.id, this.#userId);
+    this.#inactiveRecords =
+      state?.records.filter(({ stampId }) => !this.#spotIds.has(stampId)) ?? [];
+    if (state === null) return emptyState(this.#config, this.#userId, this.#now());
+    return this.#reconcile(state);
+  }
+  async #latest(): Promise<UserRallyState> {
+    if (this.#state === null && this.#initialization === null) return this.initialize();
+    const { records } = await this.initialize();
+    const next = await this.#readState();
+    if (
+      records.length !== next.records.length ||
+      records.some(
+        ({ stampId, acquiredAt }, index) =>
+          next.records[index]?.stampId !== stampId ||
+          next.records[index]?.acquiredAt !== acquiredAt,
+      )
+    ) {
+      this.#state = next;
+      this.#emit(next);
+    }
+    return next;
+  }
+  async #save(state: UserRallyState, incoming: ReadonlyArray<StampRecord> = []): Promise<void> {
+    if (this.#inactiveRecords.length === 0 && incoming.length === 0)
+      return this.#storage.save(state);
+    const retained = new Map(this.#inactiveRecords.map((record) => [record.stampId, record]));
+    for (const record of incoming) retained.set(record.stampId, record);
+    const inactive = [...retained.values()];
+    await this.#storage.save({ ...state, records: [...inactive, ...state.records] });
+    this.#inactiveRecords = inactive;
+  }
+  async #saveReconciled(state: UserRallyState): Promise<UserRallyState> {
+    const next = this.#reconcile(state);
+    const inactive = state.records.filter(({ stampId }) => !this.#spotIds.has(stampId));
+    await this.#save(next, inactive);
+    return next;
+  }
   #initializeFresh(): Promise<UserRallyState> {
+    this.#inactiveRecords = [];
     const next = emptyState(this.#config, this.#userId, this.#now());
     this.#state = next;
     this.#initialization = Promise.resolve(next);
@@ -780,12 +850,8 @@ export class StampRallyClient {
     return Promise.resolve(next);
   }
   #reconcile(state: UserRallyState): UserRallyState {
-    const ids = new Set(this.#config.spots.map((spot) => spot.id));
-    const records = state.records.filter(
-      (record, index, all) =>
-        ids.has(record.stampId) &&
-        all.findIndex((candidate) => candidate.stampId === record.stampId) === index,
-    );
+    const ids = new Set(this.#spotIds);
+    const records = state.records.filter(({ stampId }) => ids.delete(stampId));
     return {
       ...cloneState(state),
       userId: this.#userId,
@@ -808,8 +874,7 @@ export class StampRallyClient {
           this.#offlineQueue?.operations ?? [],
           this.#config,
         );
-        const next = this.#reconcile(rebuilt);
-        await this.#storage.save(next);
+        const next = await this.#saveReconciled(rebuilt);
         this.#state = next;
         this.#emit(next);
       }
@@ -828,6 +893,12 @@ export class StampRallyClient {
         this.#syncMetrics.failed += 1;
       }
       const base = event.state ?? this.#state ?? event.operation.request.state;
+      if (event.operation.kind === "checkIn") {
+        const { spotId, now } = event.operation.request;
+        this.#inactiveRecords = this.#inactiveRecords.filter(
+          (record) => record.stampId !== spotId || record.acquiredAt !== now,
+        );
+      }
       const rollbackBase =
         event.state === undefined ? rollbackOptimisticOperation(base, event.operation) : base;
       const rebuilt = rebuildUserStateFromLog(
@@ -835,8 +906,7 @@ export class StampRallyClient {
         this.#offlineQueue?.operations ?? [],
         this.#config,
       );
-      const next = this.#reconcile(rebuilt);
-      await this.#storage.save(next);
+      const next = await this.#saveReconciled(rebuilt);
       this.#state = next;
       this.#emit(next);
       this.#emitSyncEvent({
@@ -855,8 +925,7 @@ export class StampRallyClient {
       });
     }
     if (event.state !== undefined && event.status === undefined) {
-      const next = this.#reconcile(event.state);
-      await this.#storage.save(next);
+      const next = await this.#saveReconciled(event.state);
       this.#state = next;
       this.#emit(next);
     }

@@ -25,6 +25,22 @@ const baseState: StampRallyState = {
 };
 
 describe("condition evaluation", () => {
+  it("opts in to width and surrounding whitespace independently", () => {
+    const condition = { type: "passcode", code: "ガイド A1" } as const;
+    const proof = { type: "passcode", code: "ｶﾞｲﾄﾞ Ａ１" } as const;
+    const padded = { ...proof, code: "　ガイド A1\t" };
+    expect(evaluateCondition(condition, proof)).toBe(false);
+    expect(evaluateCondition({ ...condition, normalizeWidth: true }, proof)).toBe(true);
+    expect(evaluateCondition({ ...condition, normalizeWidth: true }, padded)).toBe(false);
+    expect(evaluateCondition({ ...condition, trim: true }, padded)).toBe(true);
+    expect(evaluateCondition({ ...condition, trim: true }, proof)).toBe(false);
+    const both = { ...condition, code: " ガイド Ａ1 ", trim: true, normalizeWidth: true };
+    expect(evaluateCondition(both, { ...proof, code: "ｶﾞｲﾄﾞ a１" })).toBe(false);
+    expect(evaluateCondition(both, { ...proof, code: "ガイド A①" })).toBe(false);
+    expect(evaluateCondition(both, { ...proof, code: "ガイド  A1" })).toBe(false);
+    expect(evaluateCondition(both, proof)).toBe(true);
+  });
+
   it("evaluates proof types and returns detailed mismatch reasons", () => {
     expect(
       evaluateCondition({ type: "qr", secretToken: "token" }, { type: "qr", token: "token" }),
@@ -92,6 +108,28 @@ describe("stamp and reward transitions", () => {
       },
     ],
   };
+
+  it("retains historical records without counting them toward new rewards", () => {
+    const previous = { stampId: "removed", acquiredAt: baseState.updatedAt };
+    const rally = {
+      ...config,
+      rewards: config.rewards.map((reward) => ({ ...reward, requiredStampCount: 2 })),
+    };
+    const state = { ...baseState, records: [previous] };
+    const result = processStamp(
+      state,
+      rally,
+      "first",
+      { type: "custom", value: null },
+      state.updatedAt,
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        nextState: { records: [previous, { stampId: "first" }], rewards: [{ status: "LOCKED" }] },
+      },
+    });
+  });
 
   it("rejects domain transitions outside configured rally and spot hours without changing state", () => {
     const upcoming = { ...config, availability: { startsAt: "2026-01-02T00:00:00Z" } };

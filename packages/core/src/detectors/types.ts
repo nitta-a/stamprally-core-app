@@ -24,10 +24,7 @@ export type QrVerificationContext = Extract<VerificationContext, { readonly type
 export type NfcVerificationContext = Extract<VerificationContext, { readonly type: "nfc" }>;
 export type DetectorResult<T extends VerificationContext> = Result<T, DetectorError>;
 
-export interface PasscodeCondition {
-  readonly code: string;
-  readonly caseSensitive?: boolean;
-}
+export type { PasscodeCondition } from "../domain/models.js";
 
 export function createDetectorError(
   detector: DetectorKind,

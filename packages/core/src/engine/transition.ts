@@ -13,6 +13,7 @@ import type {
 } from "../domain/index.js";
 import { evaluateRallyAvailability, evaluateSpotAvailability } from "./availability.js";
 import { evaluateConditionDetailed } from "./evaluate.js";
+import { getActiveStampIds } from "./progress.js";
 import { createUniqueClaimTicketNumber } from "./rewards.js";
 
 export interface DeterministicallySortableOperation {
@@ -183,7 +184,7 @@ export function processStamp(
     evaluateSpotAvailability(spot.availability, now).status !== "OPEN"
   )
     return { ok: false, error: { code: "SPOT_UNAVAILABLE", spotId } };
-  const acquired = new Set(state.records.map((record) => record.stampId));
+  const acquired = getActiveStampIds(state, config);
   if (spot.prerequisites?.some((id) => !acquired.has(id)))
     return { ok: false, error: { code: "PREREQUISITES_NOT_MET", spotId } };
   const check = satisfiesConditions(spot.conditions, context);
@@ -201,12 +202,13 @@ export function processStamp(
     };
   const record: StampRecord = { stampId: spotId, acquiredAt: now };
   const records = [...state.records, record];
+  acquired.add(spotId);
   const rewards = reconcileRewardStates(
     config.rewards,
     state.rewards,
-    records.length,
+    acquired.size,
     now,
-    new Set(records.map(({ stampId }) => stampId)),
+    acquired,
   );
   return {
     ok: true,
