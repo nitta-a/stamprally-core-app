@@ -9,8 +9,8 @@
   "dependencies": {
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.0",
-    "@mui/icons-material": "^6.4.12",
-    "@mui/material": "^6.4.12",
+    "@mui/icons-material": "^7.3.11",
+    "@mui/material": "^7.3.11",
     "@stamprally/core": "workspace:*",
     "@stamprally/mui": "workspace:*",
     "@stamprally/react": "workspace:*",

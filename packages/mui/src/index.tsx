@@ -26,7 +26,6 @@ import {
   DialogTitle,
   FormControl,
   FormControlLabel,
-  Grid,
   IconButton,
   InputLabel,
   LinearProgress,
@@ -282,6 +281,7 @@ export function MuiLocalizationSplitPreview<
   dictionary,
 }: MuiLocalizationSplitPreviewProps<TLocale, TMeta>): ReactNode {
   const warnings = validateLocalizationCompleteness(config, locales);
+  const columns = Math.max(1, Math.min(4, locales.length));
   const labelLocale = locales[0] ?? ("en" as TLocale);
   const label = (key: string, fallback: string): string =>
     dictionary?.[labelLocale]?.[key] ?? fallback;
@@ -312,30 +312,29 @@ export function MuiLocalizationSplitPreview<
       {config.spots.map((spot) => (
         <Box key={spot.id}>
           <Typography variant="subtitle1">{spot.id}</Typography>
-          <Grid container spacing={1}>
+          <Box
+            sx={{
+              display: "grid",
+              gap: 1,
+              gridTemplateColumns: { xs: "1fr", md: `repeat(${columns}, minmax(0, 1fr))` },
+            }}
+          >
             {locales.map((locale) => (
-              <Grid
-                item
-                xs={12}
-                md={12 / Math.max(1, Math.min(4, locales.length))}
-                key={`${spot.id}-${locale}`}
-              >
-                <Stack spacing={1}>
-                  <Typography variant="caption">{locale}</Typography>
-                  {(["name", "description", "hint"] as const).map((field) => (
-                    <TextField
-                      key={field}
-                      size="small"
-                      label={field}
-                      value={localized(spot[field], locale)}
-                      disabled={onChange === undefined}
-                      onChange={(event) => update(spot.id, locale, field, event.target.value)}
-                    />
-                  ))}
-                </Stack>
-              </Grid>
+              <Stack key={`${spot.id}-${locale}`} spacing={1}>
+                <Typography variant="caption">{locale}</Typography>
+                {(["name", "description", "hint"] as const).map((field) => (
+                  <TextField
+                    key={field}
+                    size="small"
+                    label={field}
+                    value={localized(spot[field], locale)}
+                    disabled={onChange === undefined}
+                    onChange={(event) => update(spot.id, locale, field, event.target.value)}
+                  />
+                ))}
+              </Stack>
             ))}
-          </Grid>
+          </Box>
         </Box>
       ))}
     </Stack>
@@ -525,12 +524,25 @@ export function MuiSpotGrid<TLocale extends string = SupportedLocale>({
   slotProps,
   renderSpotCard,
 }: MuiSpotGridProps<TLocale>): ReactNode {
-  const Root = slots?.root ?? Grid;
-  const Item = slots?.item ?? Grid;
-  const rootProps = slotProps?.root ?? {};
-  const itemProps = slotProps?.item ?? {};
+  const Root = slots?.root ?? Box;
+  const Item = slots?.item ?? Box;
+  const rootProps = slots?.root === undefined ? {} : { container: true, spacing: 2 };
+  const itemProps = slots?.item === undefined ? {} : { xs: 12, sm: 6, md: 4 };
+  const layout = {
+    display: "grid",
+    gap: 2,
+    gridTemplateColumns: {
+      xs: "1fr",
+      sm: "repeat(2, minmax(0, 1fr))",
+      md: "repeat(3, minmax(0, 1fr))",
+    },
+  };
   return (
-    <Root {...rootProps} container spacing={2} sx={sx}>
+    <Root
+      {...slotProps?.root}
+      {...rootProps}
+      sx={[layout, ...(Array.isArray(sx) ? sx : [sx ?? {}])]}
+    >
       {spots.map((spot) => {
         const status = evaluateSpotStatus(spot, state, {
           verifying: verifyingSpotId === spot.id,
@@ -563,7 +575,7 @@ export function MuiSpotGrid<TLocale extends string = SupportedLocale>({
           ...(onCheckIn === undefined ? {} : { onCheckIn }),
         };
         return (
-          <Item {...itemProps} key={spot.id} xs={12} sm={6} md={4}>
+          <Item {...slotProps?.item} {...itemProps} key={spot.id}>
             {renderSpotCard?.(props) ?? <MuiSpotCard {...props} />}
           </Item>
         );
@@ -1295,7 +1307,10 @@ export function MuiSpotEditor<
   const RemoveButton = slots?.removeButton ?? IconButton;
   const updateText = (key: "name" | "description" | "hint", value: string): void =>
     onChange({ ...spot, [key]: updateLocalizedField(spot[key] ?? "", locale, value) });
-  const conditionType = spot.conditions[0]?.type ?? "passcode";
+  const [condition, ...otherConditions] = spot.conditions;
+  const conditionType = condition?.type ?? "passcode";
+  const updateCondition = (next: CheckInCondition) =>
+    onChange({ ...spot, conditions: [next, ...otherConditions] });
   return (
     <Root {...(slotProps?.root ?? {})} sx={sx}>
       <Stack spacing={2}>
@@ -1395,10 +1410,7 @@ export function MuiSpotEditor<
             label="Verification method"
             value={conditionType}
             onChange={(event) =>
-              onChange({
-                ...spot,
-                conditions: [conditionFor(event.target.value as CheckInCondition["type"])],
-              })
+              updateCondition(conditionFor(event.target.value as CheckInCondition["type"]))
             }
           >
             <MenuItem value="passcode">Passcode</MenuItem>
@@ -1408,6 +1420,27 @@ export function MuiSpotEditor<
             <MenuItem value="custom">Custom</MenuItem>
           </Select>
         </FormControl>
+        {condition?.type === "passcode" && (
+          <>
+            <TextField
+              label={muiLabel(dictionary, locale, "passcode", "Passcode")}
+              value={condition.code}
+              onChange={(event) => updateCondition({ ...condition, code: event.target.value })}
+            />
+            {(["caseSensitive", "normalizeWidth", "trim"] as const).map((key) => (
+              <FormControlLabel
+                key={key}
+                label={muiLabel(dictionary, locale, key, key)}
+                control={
+                  <Switch
+                    checked={condition[key] ?? key === "caseSensitive"}
+                    onChange={(_, checked) => updateCondition({ ...condition, [key]: checked })}
+                  />
+                }
+              />
+            ))}
+          </>
+        )}
         <FormControl fullWidth>
           <InputLabel id={`prerequisite-${spot.id}`}>Prerequisite spot</InputLabel>
           <Select

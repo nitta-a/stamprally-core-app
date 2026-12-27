@@ -2,12 +2,12 @@
 
 Staff-passcode rewards accept the code in the reward and completion dialogs and pass it through claim options. Custom reward cards can use `getRewardAvailability` from `@stamprally/core` for the same inventory checks.
 
-Material UI participant views and authoring components. Supports React 18 / 19 and MUI 5 / 6; MUI and Emotion are peer dependencies.
+Material UI participant views and authoring components. Supports React 18 and 19 with MUI 5, 6, or 7. MUI and Emotion are peer dependencies.
 
 ## Install
 
 ```sh
-pnpm add @stamprally/core @stamprally/react @stamprally/mui @mui/material @mui/icons-material @emotion/react @emotion/styled
+pnpm add @stamprally/core @stamprally/react @stamprally/mui @mui/material@7 @mui/icons-material@7 @emotion/react @emotion/styled
 ```
 
 ## Viewer

@@ -8,6 +8,7 @@ import {
   type MuiRallyAdapter,
   MuiRallyViewer,
   MuiRewardCard,
+  MuiSpotEditor,
   MuiStaffRedemptionView,
 } from "../src/index.js";
 
@@ -475,6 +476,19 @@ describe("MuiMetadataEditor", () => {
 });
 
 describe("MuiAdminRallyEditor", () => {
+  it("preserves alternative check-in methods when editing passcode options", () => {
+    const condition = { type: "passcode", code: "OPEN" } as const;
+    const alternative = { type: "qr", secretToken: "demo" } as const;
+    const spot = { id: "a", name: "A", orderIndex: 0, conditions: [condition, alternative] };
+    const onChange = vi.fn();
+    render(<MuiSpotEditor spot={spot} locale="ja" onChange={onChange} />);
+    fireEvent.click(screen.getByLabelText("全角・半角を区別しない"));
+    expect(onChange).toHaveBeenCalledWith({
+      ...spot,
+      conditions: [{ ...condition, normalizeWidth: true }, alternative],
+    });
+  });
+
   it("uses useAdminRallyEditor and exposes MUI tabs and spot actions", () => {
     const initialConfig = {
       ...config,
