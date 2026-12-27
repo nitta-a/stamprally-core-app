@@ -61,6 +61,7 @@ export interface ServerOptions {
   readonly anonymousPolicy?: "session_scoped" | "reject" | "shared_global_opt_in_insecure";
 }
 export type { UserRallyState } from "@stamprally/core";
+export { type AzureTableClient, AzureTableStorageAdapter } from "./azureTable.js";
 export {
   executeCheckInTransaction,
   executeClaimRewardTransaction,

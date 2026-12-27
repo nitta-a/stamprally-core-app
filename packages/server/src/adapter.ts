@@ -1,3 +1,4 @@
+export { type AzureTableClient, AzureTableStorageAdapter } from "./azureTable.js";
 export type {
   CheckInTransactionMutation,
   CheckInTransactionParams,
