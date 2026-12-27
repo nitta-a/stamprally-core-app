@@ -1,4 +1,5 @@
 import type { RewardState, StampRallyState, StampRecord } from "../domain/index.js";
+import { readLatestStorage, recordStorageWrite } from "./storageRevision.js";
 
 export interface StampStorage {
   load(rallyId: string, userId: string | null): Promise<StampRallyState | null>;
@@ -310,7 +311,8 @@ export class LocalStorageAdapter implements StampStorage {
     if (this.#isFallbackActive) return this.#fallbackStorage.load(rallyId, userId);
 
     try {
-      const serialized = this.#getStorage("load", rallyId).getItem(this.#key(rallyId, userId));
+      const storage = this.#getStorage("load", rallyId);
+      const serialized = await readLatestStorage(storage, this.#key(rallyId, userId));
       if (serialized === null) {
         if (this.#failureMode === "fallback") await this.#fallbackStorage.remove(rallyId, userId);
         return null;
@@ -355,12 +357,12 @@ export class LocalStorageAdapter implements StampStorage {
     if (this.#isFallbackActive) return this.#fallbackStorage.save(state);
 
     try {
-      this.#getStorage("save", state.rallyId).setItem(
-        this.#key(state.rallyId, state.userId),
-        JSON.stringify(state),
-      );
+      const storage = this.#getStorage("save", state.rallyId);
+      const key = this.#key(state.rallyId, state.userId);
+      const value = JSON.stringify(state);
+      storage.setItem(key, value);
       if (this.#failureMode === "fallback") await this.#fallbackStorage.save(state);
-      await this.#settleWrite();
+      await recordStorageWrite(storage, key, value);
     } catch (cause) {
       return this.#handleFailure(
         this.#normalizeError(
@@ -379,9 +381,11 @@ export class LocalStorageAdapter implements StampStorage {
     if (this.#isFallbackActive) return this.#fallbackStorage.remove(rallyId, userId);
 
     try {
-      this.#getStorage("remove", rallyId).removeItem(this.#key(rallyId, userId));
+      const storage = this.#getStorage("remove", rallyId);
+      const key = this.#key(rallyId, userId);
+      storage.removeItem(key);
       if (this.#failureMode === "fallback") await this.#fallbackStorage.remove(rallyId, userId);
-      await this.#settleWrite();
+      await recordStorageWrite(storage, key, null);
     } catch (cause) {
       return this.#handleFailure(
         this.#normalizeError(
@@ -398,16 +402,6 @@ export class LocalStorageAdapter implements StampStorage {
 
   #key(rallyId: string, userId: string | null): string {
     return `${this.#keyPrefix}${rallyId}:${userId ?? "anonymous"}`;
-  }
-
-  async #settleWrite(): Promise<void> {
-    if (typeof window === "undefined") return;
-    // WebKit can grant the next Web Lock before its storage process delivers the write.
-    try {
-      await window.navigator.storage?.estimate();
-    } catch {
-      // A blocked quota query does not invalidate a successful write.
-    }
   }
 
   #getStorage(operation: StorageOperation, rallyId: string): StorageLike {

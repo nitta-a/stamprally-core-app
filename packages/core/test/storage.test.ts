@@ -1,5 +1,5 @@
 import { indexedDB } from "fake-indexeddb";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   exportProgressToken,
   IndexedDBAdapter,
@@ -69,6 +69,60 @@ describe("progress tokens", () => {
 });
 
 describe("LocalStorageAdapter", () => {
+  it("waits for a delayed native write or removal before reading in a second tab", async () => {
+    const held = new Set<string>();
+    const locks = {
+      query: async () => ({ held: [...held].map((name) => ({ name })) }),
+      async request(name: string, _options: LockOptions, task: () => Promise<void>) {
+        held.add(name);
+        try {
+          await task();
+        } finally {
+          held.delete(name);
+        }
+      },
+    };
+    let visible: string | null = null;
+    const localStorage = {
+      getItem: () => visible,
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    };
+    const tab = Object.assign(new EventTarget(), { localStorage, navigator: { locks } });
+    const listen = vi.spyOn(tab, "addEventListener");
+    vi.stubGlobal("window", tab);
+    vi.useFakeTimers();
+    try {
+      const writer = new LocalStorageAdapter({ failureMode: "throw" });
+      const reader = new LocalStorageAdapter({ failureMode: "throw" });
+      const key = "stamprally:rally:user";
+      const deliver = (value: string | null) => {
+        visible = value;
+        tab.dispatchEvent(Object.assign(new Event("storage"), { key }));
+      };
+      await writer.save(state);
+      expect(localStorage.setItem).toHaveBeenCalledExactlyOnceWith(key, JSON.stringify(state));
+      expect(held.size).toBe(1);
+      expect([...held].join()).not.toContain(key);
+      const loading = reader.load("rally", "user");
+      await vi.waitFor(() => expect(listen).toHaveBeenCalledOnce());
+      deliver(JSON.stringify(state));
+      expect(await loading).toEqual(state);
+
+      await writer.remove("rally", "user");
+      expect(localStorage.removeItem).toHaveBeenCalledExactlyOnceWith(key);
+      const clearing = reader.load("rally", "user");
+      await vi.waitFor(() => expect(listen).toHaveBeenCalledTimes(2));
+      deliver(null);
+      expect(await clearing).toBeNull();
+      await vi.runAllTimersAsync();
+      expect(held.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("persists, removes, and falls back after a storage failure", async () => {
     const values = new Map<string, string>();
     const storage = {

@@ -802,8 +802,8 @@ export class StampRallyClient {
     if (refreshOnSubscribe && this.#state !== null) refresh();
   }
   async #readState(): Promise<UserRallyState> {
-    await this.#offlineQueue?.setScope(this.#config.id, this.#userId);
     const state = await this.#storage.load(this.#config.id, this.#userId);
+    await this.#offlineQueue?.setScope(this.#config.id, this.#userId);
     this.#inactiveRecords =
       state?.records.filter(({ stampId }) => !this.#spotIds.has(stampId)) ?? [];
     if (state === null) return emptyState(this.#config, this.#userId, this.#now());

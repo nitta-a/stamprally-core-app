@@ -36,6 +36,8 @@ Use `client.checkIn(spotId, proof)` and `client.claimReward(rewardId)` for parti
 
 Clients reload progress before each check-in. On browsers with Web Locks, tabs sharing the same origin, storage, rally and participant serialize updates. Without Web Locks, serialization is limited to the current JavaScript context. Subscribe with `client.subscribe(listener)` to refresh the UI on changes from another tab. Local storage uses storage events and IndexedDB uses BroadcastChannel.
 
+With native localStorage and Web Locks queries, a short-lived lock records a fingerprint of the latest write for up to two seconds. A tab that still sees the previous value waits for the storage event before updating progress. This adds no keys to localStorage and does not require IndexedDB.
+
 Removing a spot from the configuration hides its record and excludes it from progress and reward requirements. Restoring the same spot ID makes the record visible again. Calling `client.reset()` also clears hidden records.
 
 ## Offline and cloud sync
